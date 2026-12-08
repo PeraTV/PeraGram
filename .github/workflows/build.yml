@@ -148,7 +148,7 @@ jobs:
           set -eu
           apk=PeraGram-2.4-Android.apk
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs "$apk"
-          "$ANDROID_HOME/build-tools/35.0.0/aapt2" dump badging "$apk" | grep -F "versionName='2.4.0'"
+          "$ANDROID_HOME/build-tools/35.0.0/aapt2" dump badging "$apk" | grep -F "versionCode='240' versionName='2.4'"
           release=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[] | select(.draft and (.name | startswith("PeraGram 2.4"))) | .id')
           [[ "$release" =~ ^[0-9]+$ ]]
           existing=$(gh api "repos/$GITHUB_REPOSITORY/releases/$release" --jq '.assets[] | select(.state == "uploaded" and .name == "PeraGram-2.4-Android.apk") | .id')
