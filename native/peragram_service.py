@@ -7,6 +7,8 @@ import threading
 from telegram_core import (Cancelled, Telegram, data_dir, deployment_credentials,
                            load_credentials, parse_credentials, parse_post_link,
                            prepare_dependency, save_credentials)
+from release_updates import check_release
+from text_filter import compile_rules
 
 
 class Service:
@@ -80,7 +82,7 @@ class Service:
             raise Cancelled()
 
     def start(self, method, raw='{}'):
-        if not self.credentials or not self.running.acquire(blocking=False):
+        if (not self.credentials and method != 'update') or not self.running.acquire(blocking=False):
             return False
         self.cancelled.clear()
         worker = threading.Thread(target=self.run, args=(method, raw), daemon=True)
@@ -90,6 +92,12 @@ class Service:
     def run(self, method, raw):
         try:
             params = json.loads(raw)
+            if method == 'update':
+                try:
+                    self.emit('update', {'release': check_release(params['platform']), 'error': False})
+                except Exception:
+                    self.emit('update', {'release': None, 'error': True})
+                return
             job = self.copy_job(params) if method == 'copy' else None
             if not self.managed:
                 prepare_dependency('telethon', 'telethon==1.45.0', 'a biblioteca do Telegram',
@@ -160,11 +168,13 @@ class Service:
             links = parse_post_link(params.get('first', '')), parse_post_link(params.get('last', ''))
             if links[0].message > links[1].message:
                 raise ValueError('O link inicial precisa vir antes do link final.')
+        filter_mode, filter_text = params.get('filter_mode', 'line'), params.get('filter_text', '')
+        compile_rules(filter_mode, filter_text)
         return dict(source=source, target=target, source_forum=source_forum, target_forum=target_forum,
                     source_topic=first_topic if source_forum else None, target_topic=last_topic if target_forum else None,
                     new_topic=new_topic, links=links, limit=number('count', 1) if mode == 'count' else 0,
                     latest=bool(params.get('latest', True)), after_id=number('after'), pause=number('pause', 5, 60),
-                    silent=bool(params.get('silent', True)))
+                    silent=bool(params.get('silent', True)), filter_mode=filter_mode, filter_text=filter_text)
 
     @staticmethod
     def error_text(error):

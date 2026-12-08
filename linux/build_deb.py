@@ -6,7 +6,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = '2.3.0'
+VERSION = '2.4.0'
 CONTROL = f'''Package: peragram
 Version: {VERSION}
 Section: net
@@ -48,7 +48,8 @@ def build(directory):
     entries = [('usr/bin/peragram', b'#!/bin/sh\nexec python3 /usr/lib/peragram/peragram_gtk.py "$@"\n', 0o755),
                ('usr/share/applications/br.pera.peragram.desktop', (ROOT/'linux'/'peragram.desktop').read_bytes(), 0o644),
                ('usr/share/icons/hicolor/256x256/apps/br.pera.peragram.png', (ROOT/'linux'/'peragram.png').read_bytes(), 0o644)]
-    files = [ROOT/'linux'/'peragram_gtk.py', ROOT/'native'/'peragram_service.py', ROOT/'core'/'telegram_core.py']
+    files = [ROOT/'linux'/'peragram_gtk.py', ROOT/'native'/'peragram_service.py']
+    files.extend(ROOT/'core'/name for name in ('telegram_core.py', 'text_filter.py', 'release_updates.py'))
     entries.extend((f'usr/lib/peragram/{path.name}', path.read_bytes(), 0o644) for path in files)
     entries.extend((f'usr/lib/peragram/vendor/{path.name}', path.read_bytes(), 0o644)
                    for path in sorted((ROOT/'core'/'vendor').glob('*')) if path.is_file())

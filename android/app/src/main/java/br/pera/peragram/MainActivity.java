@@ -39,6 +39,7 @@ public class MainActivity extends Activity {
     private final List<Button> actions = new ArrayList<>();
     private PyObject service;
     private boolean busy;
+    private String filterMode = "line", filterText = "";
     private JSONArray groups = new JSONArray();
     private final Route source = new Route(false), target = new Route(true);
     private TextView status, activityLog;
@@ -199,6 +200,7 @@ public class MainActivity extends Activity {
         actions.add(button(container, "Entrar com celular", false, v -> enter("phone")));
         button(container, "Configuração do aplicativo", false, v -> configure(null));
         button(container, "Tutorial", false, v -> tutorial());
+        actions.add(button(container, "Verificar atualização", false, v -> checkUpdates()));
         status = label("Escolha como entrar no Telegram.", 14, MUTED);
         container.addView(status);
     }
@@ -210,6 +212,7 @@ public class MainActivity extends Activity {
         page.addView(status);
         actions.add(button(page, "Atualizar grupos", false, v -> run("refresh", new JSONObject())));
         button(page, "Tutorial", false, v -> tutorial());
+        actions.add(button(page, "Verificar atualização", false, v -> checkUpdates()));
         source.build(page); target.build(page);
         LinearLayout work = card(page);
         work.addView(label("O que copiar?", 20, INK));
@@ -222,6 +225,9 @@ public class MainActivity extends Activity {
         work.addView(label("Pausa entre lotes", 14, MUTED));
         pace = spinner(work, "5 s", "10 s", "20 s", "30 s", "60 s");
         silent = check(work, "Enviar sem notificar", true);
+        Button filter = button(work, filterText.trim().isEmpty() ? "Filtro de texto" : "Filtro de texto · ativado",
+                               false, v -> configureFilter((Button) v));
+        actions.add(filter);
         work.addView(label("Sem identificação de encaminhamento", 14, LIME));
         actions.add(button(work, "Iniciar cópia", true, v -> confirm()));
         stopButton = button(work, "Parar", false, v -> service.callAttr("stop"));
@@ -286,10 +292,56 @@ public class MainActivity extends Activity {
                 "mode", new String[]{"all", "count", "range"}[scope.getSelectedItemPosition()], "count", count.getText().toString(),
                 "latest", latest.isChecked(), "first", first.getText().toString(), "last", last.getText().toString(),
                 "after", after.getText().toString(), "pause", new int[]{5, 10, 20, 30, 60}[pace.getSelectedItemPosition()],
-                "silent", silent.isChecked());
+                "silent", silent.isChecked(), "filter_mode", filterMode, "filter_text", filterText);
+        String route = source.chat.optString("label") + " → " + target.chat.optString("label");
+        if (!filterText.trim().isEmpty()) route += "\nFiltro de texto ativado.";
         new AlertDialog.Builder(this).setTitle("Confirmar cópia")
-                .setMessage(source.chat.optString("label") + " → " + target.chat.optString("label"))
+                .setMessage(route)
                 .setNegativeButton("Cancelar", null).setPositiveButton("Iniciar", (dialog, selected) -> run("copy", job)).show();
+    }
+
+    private void configureFilter(Button button) {
+        LinearLayout panel = column();
+        panel.setPadding(dp(18), 0, dp(18), 0);
+        panel.addView(label("Uma regra por linha. Exemplo: Download Alternativo:", 14, MUTED));
+        Spinner mode = spinner(panel, "Linhas que começam com", "Trechos exatos");
+        mode.setSelection(filterMode.equals("line") ? 0 : 1);
+        EditText editor = new EditText(this);
+        editor.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+        editor.setMinLines(3);
+        editor.setMaxLines(6);
+        editor.setGravity(Gravity.TOP);
+        editor.setText(filterText);
+        panel.addView(editor);
+        new AlertDialog.Builder(this).setTitle("Filtro de texto").setView(panel)
+                .setNegativeButton("Cancelar", null).setPositiveButton("Aplicar", (dialog, selected) -> {
+                    String value = editor.getText().toString();
+                    if (value.length() > 8000) {
+                        notice("Filtro de texto", "As regras de texto devem ter até 8.000 caracteres.");
+                        return;
+                    }
+                    filterMode = mode.getSelectedItemPosition() == 0 ? "line" : "snippet";
+                    filterText = value;
+                    button.setText(value.trim().isEmpty() ? "Filtro de texto" : "Filtro de texto · ativado");
+                }).show();
+    }
+
+    private void checkUpdates() {
+        run("update", object("platform", "android"));
+    }
+
+    private void showUpdates(JSONObject data) {
+        JSONObject release = data.optJSONObject("release");
+        if (release == null && !data.optBoolean("error")) {
+            notice("Verificar atualização", "O PeraGram está atualizado para Android.");
+            return;
+        }
+        String url = release == null ? "https://github.com/PeraTV/PeraGram/releases" : release.optString("url");
+        String message = release == null ? "Não foi possível consultar o GitHub." :
+                "Atualização " + release.optString("version") + " disponível.";
+        new AlertDialog.Builder(this).setTitle("Verificar atualização").setMessage(message)
+                .setNegativeButton("Fechar", null).setPositiveButton("Abrir no navegador", (dialog, selected) ->
+                        startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)))).show();
     }
 
     private JSONObject object(Object... entries) {
@@ -348,6 +400,7 @@ public class MainActivity extends Activity {
                     case "login": showLogin(); break;
                     case "prompt": prompt(event.getJSONObject("value")); break;
                     case "qr": qr(event.optJSONArray("value")); break;
+                    case "update": showUpdates(event.getJSONObject("value")); break;
                     case "done": busy = false; controls(); break;
                 }
             }

@@ -11,7 +11,7 @@ internal static class WindowsLauncher
     [STAThread]
     private static void Main()
     {
-        using (var gate = new Mutex(false, "Local\\PeraGram.Windows.v2.3"))
+        using (var gate = new Mutex(false, "Local\\PeraGram.Windows.v2.4"))
         {
             bool owns;
             try { owns = gate.WaitOne(0); }
@@ -32,7 +32,7 @@ internal static class WindowsLauncher
         if (String.IsNullOrWhiteSpace(local))
             local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
         string state = Path.Combine(local, "CopiaTelegram");
-        string app = Path.Combine(state, "PeraGram-Windows-v2.3");
+        string app = Path.Combine(state, "PeraGram-Windows-v2.4");
         Directory.CreateDirectory(state);
         if (!File.Exists(Path.Combine(app, "instalado")))
         {

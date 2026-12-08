@@ -13,6 +13,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from vendor.qrencoder import QR8bitByte, QRCode, QRErrorCorrectLevel
+from text_filter import compile_rules, filter_text
 
 
 class Cancelled(Exception):
@@ -323,6 +324,7 @@ class Telegram:
         raise RuntimeError('O Telegram não retornou o ID do tópico. Atualize a lista antes de tentar criar outro.')
 
     async def copy(self, job):
+        rules = compile_rules(job.get('filter_mode'), job.get('filter_text', ''))
         source = await self.client.get_entity(job['source'])
         target = await self.client.get_entity(job['target'])
         if bool(getattr(source, 'forum', False)) != job['source_forum']:
@@ -343,19 +345,24 @@ class Telegram:
             end_id = last.message
         count = 0
         posts = 0
+        skipped = 0
         queued_posts = 0
         last_id = job['after_id']
         batch = []
 
-        async def flush():
-            nonlocal destination, posts, count, last_id, queued_posts
-            if not batch:
-                return
+        async def before_send():
+            nonlocal destination
             if job['new_topic'] and destination is None:
                 destination = await self.create_topic(target_peer, job['new_topic'])
                 self.emit(f'Tópico criado no destino. ID {destination}.')
             if count and job['pause']:
                 await self.wait_between_batches(job['pause'])
+
+        async def flush():
+            nonlocal posts, count, last_id, queued_posts
+            if not batch:
+                return
+            await before_send()
             await self.forward(source_peer, target_peer, destination, batch, job)
             count += len(batch)
             posts += queued_posts
@@ -368,22 +375,82 @@ class Telegram:
             if job['limit'] and job['latest']:
                 self.emit('Localizando as postagens mais recentes…')
                 after_id, end_id = await self.latest_window(source_peer, topic, after_id, job['limit'])
-            async with aclosing(self.message_groups(source_peer, topic, after_id, end_id)) as groups:
-                async for ids in groups:
+            async with aclosing(self.message_groups(source_peer, topic, after_id, end_id, include_messages=bool(rules))) as groups:
+                async for group in groups:
                     self.check_stop()
-                    if len(batch) + len(ids) > 20:
+                    ids = group if not rules else [message.id for message in group]
+                    filtered = ([filter_text(message.message or '', message.entities, rules) for message in group]
+                                if rules else [])
+                    altered = rules and any(text != (message.message or '')
+                                            for message, (text, _) in zip(group, filtered))
+                    if altered:
                         await flush()
-                    batch.extend(ids)
-                    queued_posts += 1
-                    if job['limit'] and posts + queued_posts >= job['limit']:
+                        request = self.filtered_request(target_peer, destination, group, filtered, job['silent'])
+                        if request is None:
+                            skipped += 1
+                            last_id = ids[-1]
+                            self.emit(f'Postagem {last_id} ignorada porque o texto ficou vazio.')
+                        else:
+                            await before_send()
+                            if destination is not None and destination != 1 and request.reply_to is None:
+                                request.reply_to = self.types.InputReplyToMessage(reply_to_msg_id=destination)
+                            await self.send_filtered(request, ids)
+                            count += len(ids)
+                            posts += 1
+                            last_id = ids[-1]
+                            self.emit(f'Postagem {last_id} copiada com o filtro de texto.')
+                    else:
+                        if len(batch) + len(ids) > 20:
+                            await flush()
+                        batch.extend(ids)
+                        queued_posts += 1
+                    if job['limit'] and posts + skipped + queued_posts >= job['limit']:
                         break
             await flush()
         except Cancelled:
-            return f'Cópia interrompida. {posts} postagens copiadas ({count} mensagens). Último ID confirmado: {last_id}.'
+            return f'Cópia interrompida. {posts} copiadas, {skipped} ignoradas. Último ID processado: {last_id}.'
         except Exception:
-            self.emit(f'{posts} postagens confirmadas antes da falha. Último ID confirmado: {last_id}.')
+            self.emit(f'{posts} postagens confirmadas antes da falha. Último ID processado: {last_id}.')
             raise
-        return f'Cópia concluída. {posts} postagens copiadas ({count} mensagens). Último ID confirmado: {last_id}.'
+        return f'Cópia concluída. {posts} postagens copiadas ({count} mensagens), {skipped} ignoradas. Último ID processado: {last_id}.'
+
+    def filtered_request(self, target, topic, group, filtered, silent):
+        from telethon import utils
+
+        if any(getattr(message, 'noforwards', False) for message in group):
+            raise ValueError('O Telegram bloqueia a cópia desta postagem protegida.')
+        reply = self.types.InputReplyToMessage(reply_to_msg_id=topic) if topic not in (None, 1) else None
+        args = dict(peer=target, reply_to=reply, silent=silent)
+        media = []
+        for message in group:
+            attachment = message.media
+            if isinstance(attachment, (self.types.MessageMediaPhoto, self.types.MessageMediaDocument)):
+                media.append(utils.get_input_media(attachment))
+            elif attachment is None or isinstance(attachment, self.types.MessageMediaWebPage):
+                media.append(None)
+            else:
+                raise ValueError(f'O filtro não consegue copiar a mídia da postagem {message.id}.')
+        if len(group) > 1:
+            if any(item is None for item in media):
+                raise ValueError(f'O filtro não consegue reconstruir o álbum da postagem {group[0].id}.')
+            album = [self.types.InputSingleMedia(media=item, message=text, entities=entities)
+                     for item, (text, entities) in zip(media, filtered)]
+            return self.functions.messages.SendMultiMediaRequest(multi_media=album, **args)
+        text, entities = filtered[0]
+        if media[0] is not None:
+            return self.functions.messages.SendMediaRequest(media=media[0], message=text, entities=entities, **args)
+        if text.strip():
+            return self.functions.messages.SendMessageRequest(message=text, entities=entities, no_webpage=True, **args)
+        return None
+
+    async def send_filtered(self, request, ids):
+        result = await self.call(request)
+        if len(ids) == 1 and isinstance(result, self.types.UpdateShortSentMessage):
+            return
+        confirmed = {update.id for update in getattr(result, 'updates', ())
+                     if isinstance(update, self.types.UpdateMessageID)}
+        if len(confirmed) != len(ids):
+            raise RuntimeError(f'Não foi possível confirmar toda a postagem editada {ids[-1]}. Confira o destino antes de retomar.')
 
     async def validate_links(self, source, peer, topic, first, last):
         if first.message > last.message:
@@ -420,7 +487,7 @@ class Telegram:
                     break
         return first - 1, last
 
-    async def message_groups(self, peer, topic, after_id, end_id=None, *, reverse=True):
+    async def message_groups(self, peer, topic, after_id, end_id=None, *, reverse=True, include_messages=False):
         if end_id is not None and end_id <= after_id:
             return
         current = []
@@ -439,7 +506,7 @@ class Telegram:
                 if current and (grouped_id is None or album != grouped_id):
                     yield current
                     current = []
-                current.append(message.id)
+                current.append(message if include_messages else message.id)
                 album = grouped_id
         if current:
             yield current

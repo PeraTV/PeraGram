@@ -203,7 +203,7 @@ def work_area(window):
 class Workspace(tk.Frame):
     def __init__(self, parent):
         super().__init__(parent, bg=BG)
-        self.minimum = pixels(parent, 670)
+        self.minimum = pixels(parent, 720)
         self.viewport_height = 1
         self.content_height = 1
         self.offset = 0

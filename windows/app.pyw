@@ -10,6 +10,8 @@ from pera_ui import (BG, CYAN, INK, INSET, LIME, LINE, MUTED, SURFACE, Chrome, D
                      Workspace, brand, enable_windows_dpi, install_theme, pixels, popup, present_modal, work_area)
 from telegram_core import (Cancelled, Telegram, data_dir, deployment_credentials, load_credentials, parse_credentials,
                            parse_post_link, prepare_dependency, route_labels, save_credentials, search_key)
+from release_updates import CURRENT, RELEASES, check_release
+from text_filter import compile_rules
 
 
 messagebox = simpledialog = Dialogs()
@@ -35,6 +37,9 @@ GUIDE = (
     ('Pare e retome', 'Parar encerra a operação entre requisições. Se houve erro durante um envio, '
      'confira o último lote no destino. Para retomar, use o mesmo caminho e informe em Após o ID '
      'o último ID de origem já copiado. O histórico de progresso indica o último ID confirmado.'),
+    ('Remova linhas ou trechos', 'Em Filtro de texto, digite uma regra por linha. Use Linhas que começam com '
+     'para apagar um rótulo e o que vem na mesma linha. Use Trechos exatos para remover só o que digitou. '
+     'O filtro atua no texto e nas legendas da nova cópia.'),
 )
 
 
@@ -115,6 +120,9 @@ class App:
         self.close_after_work = False
         self.guide_window = None
         self.qr_window = None
+        self.filter_mode = 'line'
+        self.filter_text = ''
+        self.checking_update = False
         self.build()
         self.show_login()
         root.protocol('WM_DELETE_WINDOW', self.close)
@@ -148,6 +156,7 @@ class App:
         self.connect_button = ttk.Button(rail.body, text='Atualizar grupos', command=self.refresh_groups)
         self.connect_button.pack(fill='x', pady=4)
         ttk.Button(rail.body, text='Tutorial', command=self.show_guide).pack(fill='x', pady=4)
+        ttk.Button(rail.body, text='Verificar atualização', command=self.check_updates).pack(fill='x', pady=4)
         account = label(rail.body, '', bg=INSET, color=MUTED)
         account.configure(textvariable=self.account, wraplength=130)
         account.pack(side='bottom', fill='x', pady=(9, 2))
@@ -236,6 +245,13 @@ class App:
         self.pause = ttk.Combobox(footer, values=('5 s', '10 s', '20 s', '30 s', '60 s'), state='readonly', width=5)
         self.pause.set('5 s')
         self.pause.pack(side='left')
+        filter_bar = tk.Frame(settings, bg=SURFACE)
+        filter_bar.pack(fill='x', pady=(5, 0))
+        ttk.Button(filter_bar, text='Filtro de texto', command=self.configure_filter).pack(side='left')
+        self.filter_summary = tk.StringVar(value='Sem remoções')
+        summary = label(filter_bar, '', color=MUTED)
+        summary.configure(textvariable=self.filter_summary)
+        summary.pack(side='left', padx=9)
         self.update_scope()
 
     def update_scope(self):
@@ -285,6 +301,69 @@ class App:
             setup = ttk.Button(tools, text='Configuração do aplicativo', command=self.show_setup)
             setup.pack(side='right')
             self.login_buttons.append(setup)
+        ttk.Button(card, text='Verificar atualização', command=self.check_updates).pack(anchor='w', pady=(5, 0))
+
+    def configure_filter(self):
+        window, base = popup(self.root, 'Filtro de texto', width=630, height=430)
+        panel = Panel(base, padding=(16, 12))
+        panel.pack(fill='both', expand=True, padx=10, pady=10)
+        content = panel.body
+        label(content, 'Uma regra por linha', size=15, bold=True).pack(anchor='w')
+        label(content, 'Exemplo: Download Alternativo:', color=MUTED).pack(anchor='w', pady=(4, 8))
+        mode = ttk.Combobox(content, state='readonly', values=('Linhas que começam com', 'Trechos exatos'))
+        mode.current(0 if self.filter_mode == 'line' else 1)
+        mode.pack(fill='x', pady=(0, 8))
+        edit = tk.Text(content, height=5, wrap='word', bg=INSET, fg=INK, insertbackground=INK,
+                       padx=7, pady=5, relief='flat', highlightthickness=0)
+        edit.insert('1.0', self.filter_text)
+        edit.pack(fill='both', expand=True)
+
+        def save():
+            rule = 'line' if mode.current() == 0 else 'snippet'
+            value = edit.get('1.0', 'end-1c')
+            try:
+                active = compile_rules(rule, value)
+            except ValueError as error:
+                messagebox.showwarning('Filtro de texto', str(error), parent=window)
+                return
+            self.filter_mode, self.filter_text = rule, value
+            self.filter_summary.set('Remoção ativada' if active else 'Sem remoções')
+            window.destroy()
+
+        footer = tk.Frame(content, bg=SURFACE)
+        footer.pack(fill='x', pady=(8, 0))
+        ttk.Button(footer, text='Limpar regras', command=lambda: edit.delete('1.0', 'end')).pack(side='left')
+        ttk.Button(footer, style='Accent.TButton', text='Aplicar filtro', command=save).pack(side='right')
+        present_modal(window, edit)
+
+    def check_updates(self):
+        if self.checking_update:
+            return
+        self.checking_update = True
+        self.status.set('Verificando atualização no GitHub…')
+
+        def worker():
+            try:
+                self.events.put(('update', (check_release('windows'), False)))
+            except Exception:
+                self.events.put(('update', (None, True)))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def show_updates(self, result, failed):
+        self.checking_update = False
+        if result:
+            self.status.set(f"Atualização {result['version']} disponível.")
+            if messagebox.askyesno('Atualização disponível', 'Abrir o download da nova versão?', parent=self.root):
+                webbrowser.open(result['url'])
+        elif failed:
+            self.status.set('Não foi possível consultar o GitHub.')
+            if messagebox.askyesno('Verificar atualização', 'Abrir a página de versões do PeraGram?', parent=self.root):
+                webbrowser.open(RELEASES)
+        else:
+            info = f'O PeraGram {CURRENT} já é a versão mais recente disponível para Windows.'
+            self.status.set(info)
+            messagebox.showinfo('Verificar atualização', info, parent=self.root)
 
     def show_login(self):
         self.copy_page.pack_forget()
@@ -659,12 +738,15 @@ class App:
         if after:
             details += f'\nA partir do primeiro ID maior que {after}'
         details += f'\nPausa entre lotes: {self.pause.get()}\nEnvio sem identificação de encaminhamento.'
+        if self.filter_text.strip():
+            details += '\nFiltro de texto ativado.'
         if not messagebox.askyesno('Confirmar cópia', f'{details}\n\nIniciar agora?', parent=self.root):
             return
         job = dict(source=source_id, target=target_id, source_topic=source_topic_id,
                    target_topic=target_topic_id, source_forum=source_forum, target_forum=target_forum,
                    limit=limit, latest=self.order.get() == 'Mais recentes', links=links,
-                   after_id=after, new_topic=new_topic, pause=int(self.pause.get().split()[0]), silent=self.silent.get())
+                   after_id=after, new_topic=new_topic, pause=int(self.pause.get().split()[0]), silent=self.silent.get(),
+                   filter_mode=self.filter_mode, filter_text=self.filter_text)
         self.write_log(f'{from_label} → {to_label}')
         self.run('Lendo o histórico da origem…', lambda telegram: telegram.copy(job), self.write_log, stoppable=True)
 
@@ -748,6 +830,8 @@ class App:
                         answer.put(simpledialog.askstring(title, prompt, parent=self.root, **options))
                 elif event == 'qr':
                     self.display_qr(value)
+                elif event == 'update':
+                    self.show_updates(*value)
                 elif event == 'log':
                     self.write_log(value)
                 elif event == 'error':

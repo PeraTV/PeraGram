@@ -9,6 +9,8 @@ from gi.repository import Gdk, GLib, Gtk
 
 from peragram_service import Service
 from telegram_core import search_key
+from release_updates import CURRENT, RELEASES
+from text_filter import compile_rules
 
 
 CSS = b'''
@@ -64,6 +66,7 @@ class PeraGram(Gtk.Application):
         self.qr = None
         self.rows = []
         self.busy = False
+        self.filter_mode, self.filter_text = 'line', ''
 
     def do_activate(self):
         if self.window:
@@ -82,7 +85,8 @@ class PeraGram(Gtk.Application):
         self.connect_buttons = [button('Entrar com QR Code', lambda: self.enter('qr'), True),
                                 button('Entrar com celular', lambda: self.enter('phone'))]
         login = stack(text('PeraGram', 'title'), *self.connect_buttons,
-                      button('Configuração do aplicativo', self.configure), button('Tutorial', self.help), self.status, card=True)
+                      button('Configuração do aplicativo', self.configure), button('Tutorial', self.help),
+                      button('Verificar atualização', self.check_updates), self.status, card=True)
         login.set_halign(Gtk.Align.CENTER)
         login.set_valign(Gtk.Align.CENTER)
         self.pages.add_named(login, 'login')
@@ -102,6 +106,7 @@ class PeraGram(Gtk.Application):
         self.refresh = button('Atualizar grupos', lambda: self.run('refresh'))
         header.append(self.refresh)
         header.append(button('Tutorial', self.help))
+        header.append(button('Verificar atualização', self.check_updates))
 
         routes = Gtk.Box(homogeneous=True, spacing=11)
         self.pick = {}
@@ -129,8 +134,10 @@ class PeraGram(Gtk.Application):
         self.run_copy = button('Iniciar cópia', self.confirm_copy, True)
         self.stop_copy = button('Parar', self.service.stop)
         self.stop_copy.set_sensitive(False)
+        self.filter_description = text('Sem remoções', 'muted')
         counters = stack(text('O que copiar?', 'title'), self.scope, self.count, self.latest, self.first, self.last,
                          self.after, text('Pausa entre lotes'), self.pause, self.silent,
+                         button('Filtro de texto', self.configure_filter), self.filter_description,
                          text('Sem identificação de encaminhamento', 'muted'), self.run_copy, self.stop_copy, card=True)
         self.log = Gtk.TextView(editable=False, cursor_visible=False, wrap_mode=Gtk.WrapMode.WORD_CHAR)
         log_scroll = Gtk.ScrolledWindow(min_content_height=100, child=self.log)
@@ -233,9 +240,48 @@ class PeraGram(Gtk.Application):
                    mode=('all', 'count', 'range')[self.scope.get_selected()], count=self.count.get_text(),
                    latest=self.latest.get_active(), first=self.first.get_text(), last=self.last.get_text(),
                    after=self.after.get_text(), pause=(5, 10, 20, 30, 60)[self.pause.get_selected()],
-                   silent=self.silent.get_active())
-        self.dialog('Confirmar cópia', text(f"{source['label']} → {target['label']}"),
+                   silent=self.silent.get_active(), filter_mode=self.filter_mode, filter_text=self.filter_text)
+        summary = f"{source['label']} → {target['label']}"
+        if self.filter_text.strip():
+            summary += '\nFiltro de texto ativado.'
+        self.dialog('Confirmar cópia', text(summary),
                     lambda ok: self.run('copy', job) if ok else None, 'Iniciar')
+
+    def configure_filter(self):
+        mode = dropdown(['Linhas que começam com', 'Trechos exatos'])
+        mode.set_selected(0 if self.filter_mode == 'line' else 1)
+        edit = Gtk.TextView(wrap_mode=Gtk.WrapMode.WORD_CHAR)
+        edit.get_buffer().set_text(self.filter_text)
+
+        def save(accepted):
+            if not accepted:
+                return
+            content = edit.get_buffer()
+            value = content.get_text(content.get_start_iter(), content.get_end_iter(), False)
+            selected = 'line' if mode.get_selected() == 0 else 'snippet'
+            try:
+                active = compile_rules(selected, value)
+            except ValueError as error:
+                self.dialog('Filtro de texto', text(str(error)))
+                return
+            self.filter_mode, self.filter_text = selected, value
+            self.filter_description.set_text('Remoção ativada' if active else 'Sem remoções')
+
+        self.dialog('Filtro de texto', stack(text('Uma regra por linha. Exemplo: Download Alternativo:'), mode,
+                    Gtk.ScrolledWindow(min_content_height=120, child=edit)), save, 'Aplicar')
+
+    def check_updates(self):
+        self.run('update', {'platform': 'linux'})
+
+    def show_updates(self, value):
+        result = value['release']
+        if result or value['error']:
+            label = f"Atualização {result['version']} disponível." if result else 'Não foi possível consultar o GitHub.'
+            url = result['url'] if result else RELEASES
+            self.dialog('Verificar atualização', text(label),
+                        lambda ok: Gtk.show_uri(self.window, url, 0) if ok else None, 'Abrir no navegador')
+        else:
+            self.dialog('Verificar atualização', text(f'O PeraGram {CURRENT} está atualizado para Linux.'))
 
     def run(self, method, data=None):
         if not self.service.start(method, json.dumps(data or {})):
@@ -310,6 +356,8 @@ class PeraGram(Gtk.Application):
                             lambda ok, control=field: self.service.respond(control.get_text() if ok else None))
             elif kind == 'qr':
                 self.render_qr(value)
+            elif kind == 'update':
+                self.show_updates(value)
             elif kind == 'done':
                 self.busy = False
                 self.controls()
