@@ -1,0 +1,10 @@
+*.session*
+config.json
+telegram-app.json
+*.keystore
+*.jks
+local.properties
+.gradle/
+build/
+dist/
+__pycache__/

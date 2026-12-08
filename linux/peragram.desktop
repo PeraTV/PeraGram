@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=PeraGram
+Comment=Copiar mensagens entre grupos e canais do Telegram
+Exec=peragram
+Icon=br.pera.peragram
+Terminal=false
+Categories=Network;Utility;
