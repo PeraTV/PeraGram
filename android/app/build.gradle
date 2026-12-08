@@ -20,10 +20,15 @@ android {
     }
 }
 
+def localWheels = layout.projectDirectory.dir('wheels').asFile.absolutePath
+
 chaquopy {
     defaultConfig {
         version = '3.12'
-        pip { install 'telethon==1.45.0' }
+        pip {
+            if (new File(localWheels).isDirectory()) options '--find-links', localWheels
+            install 'telethon==1.45.0'
+        }
     }
     sourceSets {
         getByName('main') {
