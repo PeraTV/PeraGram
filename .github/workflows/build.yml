@@ -4,6 +4,10 @@ on:
     paths: ['android/**', 'core/**', 'linux/**', 'native/**']
   workflow_dispatch:
     inputs:
+      execucao_apk:
+        description: ID de uma execucao anterior para recuperar o APK da previa 2.4
+        type: string
+        required: false
       importar:
         description: Importar o codigo do rascunho da 2.4 e anexar o APK
         type: boolean
@@ -63,7 +67,7 @@ jobs:
           echo "release=$release_id" >> "$GITHUB_OUTPUT"
   linux:
     needs: importar
-    if: ${{ !cancelled() && (needs.importar.result == 'success' || needs.importar.result == 'skipped') }}
+    if: ${{ !cancelled() && !inputs.execucao_apk && (needs.importar.result == 'success' || needs.importar.result == 'skipped') }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -82,7 +86,7 @@ jobs:
           if-no-files-found: error
   android:
     needs: importar
-    if: ${{ !cancelled() && (needs.importar.result == 'success' || needs.importar.result == 'skipped') }}
+    if: ${{ !cancelled() && !inputs.execucao_apk && (needs.importar.result == 'success' || needs.importar.result == 'skipped') }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -126,3 +130,28 @@ jobs:
         run: |
           apk=PeraGram-2.4-Android.apk
           curl --fail --silent --show-error -H "Authorization: Bearer $GH_TOKEN" -H 'Content-Type: application/vnd.android.package-archive' --data-binary "@$apk" "https://uploads.github.com/repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets?name=$apk" | jq -er --arg apk "$apk" 'select(.state == "uploaded" and .name == $apk) | .name'
+  recuperar_apk:
+    if: ${{ inputs.execucao_apk && !inputs.importar && github.ref_name == 'main' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: PeraGram-Android-APK
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.execucao_apk }}
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          apk=PeraGram-2.4-Android.apk
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs "$apk"
+          "$ANDROID_HOME/build-tools/35.0.0/aapt2" dump badging "$apk" | grep -F "versionName='2.4.0'"
+          release=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[] | select(.draft and (.name | startswith("PeraGram 2.4"))) | .id')
+          [[ "$release" =~ ^[0-9]+$ ]]
+          existing=$(gh api "repos/$GITHUB_REPOSITORY/releases/$release" --jq '.assets[] | select(.state == "uploaded" and .name == "PeraGram-2.4-Android.apk") | .id')
+          if [[ -z "$existing" ]]; then
+            curl --fail --silent --show-error -H "Authorization: Bearer $GH_TOKEN" -H 'Content-Type: application/vnd.android.package-archive' --data-binary "@$apk" "https://uploads.github.com/repos/$GITHUB_REPOSITORY/releases/$release/assets?name=$apk" | jq -er --arg apk "$apk" 'select(.state == "uploaded" and .name == $apk) | .name'
+          fi
